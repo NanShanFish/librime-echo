@@ -1,0 +1,37 @@
+# Build products, downloaded inputs and generated model files
+/build*/
+/dist/
+/out/
+/.gradle/
+/.idea/
+local.properties
+__pycache__/
+*.pyc
+*.a
+*.so*
+*.o
+*.apk
+*.aar
+*.zip
+*.onnx
+*.bin
+*.safetensors
+*.pt
+*.keystore
+*.jks
+*.pem
+*.key
+.env*
+
+# Never commit a live input-method profile, recordings or device logs.
+echo_extra/
+*.userdb*/
+*.userdb*
+*.custom.yaml
+*.dict.yaml
+shortcuts.txt
+emoji.txt
+user_dict.txt
+user.yaml
+installation.yaml
+*.log

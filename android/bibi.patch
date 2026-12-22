@@ -1,0 +1,407 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index d712604..c53e3ac 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -25,8 +25,8 @@ android {
+     buildToolsVersion = "35.0.0"
+ 
+     defaultConfig {
+-        applicationId = "com.osfans.trime.bibi"
+-        minSdk = 21
++        applicationId = "com.osfans.trime.bibi.nativeecho"
++        minSdk = 28
+         targetSdk = 35
+         versionCode = 20260901
+         versionName = "3.3.12"
+@@ -62,12 +62,12 @@ android {
+                     }
+                 }
+ 
+-            resValue("string", "trime_app_name", "@string/app_name_release")
++            resValue("string", "trime_app_name", "BiBi · Echo 原生试验")
+         }
+         debug {
+             applicationIdSuffix = ".debug"
+ 
+-            resValue("string", "trime_app_name", "@string/app_name_debug")
++            resValue("string", "trime_app_name", "BiBi · Echo 原生试验")
+         }
+         all {
+             // remove META-INF/version-control-info.textproto
+@@ -76,6 +76,8 @@ android {
+         }
+     }
+ 
++    androidResources.noCompress += listOf("onnx", "bin")
++
+     buildFeatures {
+         buildConfig = true
+         viewBinding = true
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 5becadf..20b2f0f 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -10,9 +10,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
+     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <uses-permission android:name="android.permission.VIBRATE" />
+     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+     <!-- 权限：访问说点啥外部语音服务（AIDL）（若目标包声明则需请求） -->
+     <uses-permission android:name="com.brycewg.asrkb.EXTERNAL_SPEECH" />
+@@ -25,10 +22,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
+ 
+     <application
+         android:name="com.osfans.trime.TrimeApplication"
+-        android:allowBackup="true"
++        android:allowBackup="false"
+         android:icon="@mipmap/ic_app_icon"
+         android:label="@string/trime_app_name"
+-        android:requestLegacyExternalStorage="true"
+         android:roundIcon="@mipmap/ic_app_icon_round"
+         android:theme="@style/Theme.TrimeAppTheme">
+ 
+diff --git a/app/src/main/java/com/osfans/trime/TrimeApplication.kt b/app/src/main/java/com/osfans/trime/TrimeApplication.kt
+index 4e43f4b..e633008 100644
+--- a/app/src/main/java/com/osfans/trime/TrimeApplication.kt
++++ b/app/src/main/java/com/osfans/trime/TrimeApplication.kt
+@@ -95,6 +95,9 @@ class TrimeApplication : Application() {
+             if (BuildConfig.DEBUG) {
+                 Timber.plant(
+                     object : Timber.DebugTree() {
++                        // KeyView and Rime debug logs contain keystrokes, candidates and commits.
++                        override fun isLoggable(tag: String?, priority: Int): Boolean = priority >= Log.WARN
++
+                         override fun createStackElementTag(element: StackTraceElement): String = "${super.createStackElementTag(element)}|${element.fileName}:${element.lineNumber}"
+ 
+                         override fun log(
+diff --git a/app/src/main/java/com/osfans/trime/core/Rime.kt b/app/src/main/java/com/osfans/trime/core/Rime.kt
+index b5b8767..5f98e89 100644
+--- a/app/src/main/java/com/osfans/trime/core/Rime.kt
++++ b/app/src/main/java/com/osfans/trime/core/Rime.kt
+@@ -207,6 +207,8 @@ class Rime :
+             """.trimIndent(),
+         )
+         startupRime(sharedDataDir, userDataDir, BuildConfig.BUILD_VERSION_NAME, fullCheck)
++        // Native registry is cleared by exitRime(), including on redeploy.
++        check(loadEchoModule()) { "Echo module unavailable" }
+     }
+ 
+     private fun processKeyInner(value: Int, modifiers: Int, isVirtual: Boolean): Boolean {
+@@ -386,9 +388,16 @@ class Rime :
+         private val rimeMessageHandlers = ArrayList<(RimeMessage<*>) -> Unit>()
+ 
+         init {
++            System.loadLibrary("rime-echo-host")
+             System.loadLibrary("rime_jni")
+         }
+ 
++        @JvmStatic
++        private external fun loadEchoModule(): Boolean
++
++        @JvmStatic
++        external fun setEchoEditorAllowed(allowed: Boolean)
++
+         // init
+         @JvmStatic
+         external fun startupRime(
+diff --git a/app/src/main/java/com/osfans/trime/data/base/DataManager.kt b/app/src/main/java/com/osfans/trime/data/base/DataManager.kt
+index 7f11361..0f01efd 100644
+--- a/app/src/main/java/com/osfans/trime/data/base/DataManager.kt
++++ b/app/src/main/java/com/osfans/trime/data/base/DataManager.kt
+@@ -6,7 +6,6 @@ package com.osfans.trime.data.base
+ 
+ import android.content.res.AssetManager
+ import android.os.Build
+-import android.os.Environment
+ import com.osfans.trime.data.prefs.AppPrefs
+ import com.osfans.trime.util.FileUtils
+ import com.osfans.trime.util.ResourceUtils
+@@ -25,6 +24,7 @@ object DataManager {
+     private const val SCHEMA_LIST_CUSTOM_PATCH = """
+       patch:
+         schema_list:
++          - schema: echo_flypy
+           - schema: luna_pinyin
+           - schema: luna_pinyin_simp
+     """
+@@ -52,7 +52,8 @@ object DataManager {
+ 
+     private val prefs by lazy { AppPrefs.defaultInstance() }
+ 
+-    val defaultDataDir = File(Environment.getExternalStorageDirectory(), "rime")
++    // The side-by-side experiment must never deploy over the installed BiBi profile.
++    val defaultDataDir = File(appContext.filesDir, "echo-rime")
+ 
+     val sharedDataDir = File(appContext.getExternalFilesDir(null), "shared").also { it.mkdirs() }
+ 
+diff --git a/app/src/main/java/com/osfans/trime/data/db/ClipboardHelper.kt b/app/src/main/java/com/osfans/trime/data/db/ClipboardHelper.kt
+index 0c0bfa8..f034c6e 100644
+--- a/app/src/main/java/com/osfans/trime/data/db/ClipboardHelper.kt
++++ b/app/src/main/java/com/osfans/trime/data/db/ClipboardHelper.kt
+@@ -98,7 +98,7 @@ object ClipboardHelper :
+     }
+ 
+     fun init(context: Context) {
+-        clipboardManager.addPrimaryClipChangedListener(this)
++        // enabledListener below registers only when explicitly enabled.
+         clbDb =
+             Room
+                 .databaseBuilder(context, Database::class.java, "clipboard.db")
+diff --git a/app/src/main/java/com/osfans/trime/data/opencc/OpenCCDictManager.kt b/app/src/main/java/com/osfans/trime/data/opencc/OpenCCDictManager.kt
+index 002afa6..c1fe8a2 100644
+--- a/app/src/main/java/com/osfans/trime/data/opencc/OpenCCDictManager.kt
++++ b/app/src/main/java/com/osfans/trime/data/opencc/OpenCCDictManager.kt
+@@ -16,6 +16,7 @@ import kotlin.system.measureTimeMillis
+ 
+ object OpenCCDictManager {
+     init {
++        System.loadLibrary("rime-echo-host")
+         System.loadLibrary("rime_jni")
+     }
+ 
+diff --git a/app/src/main/java/com/osfans/trime/data/prefs/AppPrefs.kt b/app/src/main/java/com/osfans/trime/data/prefs/AppPrefs.kt
+index a4f8641..1071159 100644
+--- a/app/src/main/java/com/osfans/trime/data/prefs/AppPrefs.kt
++++ b/app/src/main/java/com/osfans/trime/data/prefs/AppPrefs.kt
+@@ -412,7 +412,7 @@ class AppPrefs(
+             const val CLIPBOARD_SUGGESTION_TIMEOUT = "clipboard_suggestion_timeout"
+             const val CLIPBOARD_RETURN_AFTER_PASTE = "clipboard_return_after_paste"
+         }
+-        val clipboardListening = switch(R.string.clipboard_listening, CLIPBOARD_LISTENING, true)
++        val clipboardListening = switch(R.string.clipboard_listening, CLIPBOARD_LISTENING, false)
+         val clipboardLimit = int(
+             R.string.clipboard_limit,
+             CLIPBOARD_LIMIT,
+@@ -433,7 +433,7 @@ class AppPrefs(
+         val clipboardSuggestion = switch(
+             R.string.clipboard_suggestion,
+             CLIPBOARD_SUGGESTION,
+-            true,
++            false,
+         ) { clipboardListening.getValue() }
+         val clipboardSuggestionTimeout = int(
+             R.string.clipboard_suggestion_timeout,
+diff --git a/app/src/main/java/com/osfans/trime/ime/composition/CandidatesView.kt b/app/src/main/java/com/osfans/trime/ime/composition/CandidatesView.kt
+index 68dcc43..0eac17e 100644
+--- a/app/src/main/java/com/osfans/trime/ime/composition/CandidatesView.kt
++++ b/app/src/main/java/com/osfans/trime/ime/composition/CandidatesView.kt
+@@ -127,7 +127,7 @@ class CandidatesView(
+         menu.candidates.isNotEmpty()
+ 
+     private fun updateUi() {
+-        preeditUi.update(composition)
++        preeditUi.update(composition, echoPairs = rime.run { schemaCached.schemaId == "echo_flypy" })
+         preeditUi.root.visibility = if (preeditUi.visible) VISIBLE else GONE
+         // if CandidatesView can be shown, rime engine is ready most of the time,
+         // so it should be safety to get option immediately
+diff --git a/app/src/main/java/com/osfans/trime/ime/composition/PreeditDelegate.kt b/app/src/main/java/com/osfans/trime/ime/composition/PreeditDelegate.kt
+index 7a99f5a..689332e 100644
+--- a/app/src/main/java/com/osfans/trime/ime/composition/PreeditDelegate.kt
++++ b/app/src/main/java/com/osfans/trime/ime/composition/PreeditDelegate.kt
+@@ -56,7 +56,7 @@ class PreeditDelegate : InputBroadcastReceiver {
+     private val touchEventReceiverWindow = TouchEventReceiverWindow(ui.root)
+ 
+     override fun onCompositionUpdate(data: CompositionProto) {
+-        ui.update(data)
++        ui.update(data, echoPairs = rime.run { schemaCached.schemaId == "echo_flypy" })
+         ui.root.visibility = if (ui.visible) View.VISIBLE else View.INVISIBLE
+         if (data.length > 0) {
+             touchEventReceiverWindow.show()
+diff --git a/app/src/main/java/com/osfans/trime/ime/composition/PreeditTextView.kt b/app/src/main/java/com/osfans/trime/ime/composition/PreeditTextView.kt
+index c7f41e8..7f6e9d8 100644
+--- a/app/src/main/java/com/osfans/trime/ime/composition/PreeditTextView.kt
++++ b/app/src/main/java/com/osfans/trime/ime/composition/PreeditTextView.kt
+@@ -20,6 +20,7 @@ constructor(
+     attributeSet: AttributeSet? = null,
+ ) : TextView(context, attributeSet) {
+     var onMoveCursor: ((Int) -> Unit)? = null
++    var echoPairs = false
+     private var lastTapOffset = -1
+     private var newCursorPos = -1
+ 
+@@ -35,8 +36,13 @@ constructor(
+                     0,
+                     textString.length,
+                 )
+-                val bytes = textString.substring(0, lastTapOffset).toByteArray()
+-                newCursorPos = bytes.size
++                val prefix = textString.substring(0, lastTapOffset)
++                newCursorPos = if (echoPairs) {
++                    // A tap on either side of a divider points to the same raw key boundary.
++                    prefix.count { it != '\'' && it != '‸' }
++                } else {
++                    prefix.toByteArray().size
++                }
+                 return true
+             }
+             MotionEvent.ACTION_UP -> {
+diff --git a/app/src/main/java/com/osfans/trime/ime/composition/PreeditUi.kt b/app/src/main/java/com/osfans/trime/ime/composition/PreeditUi.kt
+index c3a73ea..8dfedc9 100644
+--- a/app/src/main/java/com/osfans/trime/ime/composition/PreeditUi.kt
++++ b/app/src/main/java/com/osfans/trime/ime/composition/PreeditUi.kt
+@@ -68,7 +68,24 @@ open class PreeditUi(
+         visibility = if (visible) View.VISIBLE else View.GONE
+     }
+ 
+-    fun update(composition: CompositionProto) {
++    // Decorate the keyboard only, never the engine input or the editor's inline text.
++    // The soft caret takes no key; leave /tiger and backslash shortcuts intact.
++    private fun CharSequence.groupEchoPairs() = buildSpannedString {
++        append(this@groupEchoPairs)
++        var letters = 0
++        var inserted = 0
++        for ((i, c) in this@groupEchoPairs.withIndex()) {
++            if (c == '‸') continue
++            if (c !in 'a'..'z') break
++            if (letters != 0 && letters % 2 == 0) {
++                insert(i + inserted, "'")
++                inserted++
++            }
++            letters++
++        }
++    }
++
++    fun update(composition: CompositionProto, echoPairs: Boolean) {
+         val string = composition.toSpannedString()
+         val cursorPos = composition.cursorPos
+         val hasPreedit = composition.length > 0
+@@ -86,6 +103,7 @@ open class PreeditUi(
+                     append(string, cursorPos, string.length)
+                 }
+             }
+-        updateTextView(stringWithCursor, true)
++        preedit.echoPairs = echoPairs && stringWithCursor.all { it in 'a'..'z' || it == '/' || it == '‸' }
++        updateTextView(if (preedit.echoPairs) stringWithCursor.groupEchoPairs() else stringWithCursor, true)
+     }
+ }
+diff --git a/app/src/main/java/com/osfans/trime/ime/core/TrimeInputMethodService.kt b/app/src/main/java/com/osfans/trime/ime/core/TrimeInputMethodService.kt
+index b02f3a9..115980d 100644
+--- a/app/src/main/java/com/osfans/trime/ime/core/TrimeInputMethodService.kt
++++ b/app/src/main/java/com/osfans/trime/ime/core/TrimeInputMethodService.kt
+@@ -37,6 +37,7 @@ import androidx.core.view.updateLayoutParams
+ import androidx.lifecycle.lifecycleScope
+ import com.osfans.trime.core.KeyModifiers
+ import com.osfans.trime.core.KeyValue
++import com.osfans.trime.core.Rime
+ import com.osfans.trime.core.RimeApi
+ import com.osfans.trime.core.RimeKeyMapping
+ import com.osfans.trime.core.RimeMessage
+@@ -51,6 +52,7 @@ import com.osfans.trime.data.theme.ThemeManager
+ import com.osfans.trime.ime.composition.CandidatesView
+ import com.osfans.trime.ime.keyboard.InputFeedbackManager
+ import com.osfans.trime.link.AsrkbClipboardSyncBridge
++import com.osfans.trime.link.AsrkbEditorPrivacy
+ import com.osfans.trime.link.AsrkbSpeechClient
+ import com.osfans.trime.receiver.RimeIntentReceiver
+ import com.osfans.trime.util.any
+@@ -294,6 +296,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
+     }
+ 
+     override fun onDestroy() {
++        Rime.setEchoEditorAllowed(false)
+         AsrkbSpeechClient.onServiceDestroyed(this)
+         asrkbClipboardSyncBridge.destroy()
+         InputFeedbackManager.destroy()
+@@ -534,11 +537,12 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
+         composingText = ""
+         Timber.d("onStartInput: restarting=$restarting")
+         val isNullType = attribute.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_NULL
++        val allowEcho = attribute.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
++            AsrkbEditorPrivacy.isEligible(attribute.inputType, attribute.imeOptions)
+         postRimeJob {
+-            if (restarting) {
+-                // when input restarts in the same editor, clear previous composition
+-                clearComposition()
+-            }
++            // Do not carry a personalized composition across editor boundaries.
++            clearComposition()
++            Rime.setEchoEditorAllowed(allowEcho)
+             setRuntimeOption("no_inline_preedit", isNullType)
+         }
+     }
+@@ -598,6 +602,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
+ 
+     override fun onFinishInput() {
+         AsrkbSpeechClient.onFinishInput()
++        postRimeJob { Rime.setEchoEditorAllowed(false) }
+         super.onFinishInput()
+     }
+ 
+diff --git a/app/src/main/java/com/osfans/trime/ime/enums/Keycode.kt b/app/src/main/java/com/osfans/trime/ime/enums/Keycode.kt
+index 8a87021..77cacb5 100644
+--- a/app/src/main/java/com/osfans/trime/ime/enums/Keycode.kt
++++ b/app/src/main/java/com/osfans/trime/ime/enums/Keycode.kt
+@@ -493,7 +493,12 @@ enum class Keycode {
+             val sends = intArrayOf(0, 0)
+             if (str.isEmpty()) return sends
+             val keys = str.split('+')
+-            sends[0] = fromString(keys.last()).ordinal
++            // Some Trime themes use Android names in `send`. Keep literal keys case-sensitive.
++            sends[0] = when (val name = keys.last()) {
++                "FUNCTION" -> function
++                "SWITCH_CHARSET" -> Mode_switch
++                else -> fromString(name)
++            }.ordinal
+             sends[1] = keys.filter { modifiers.containsKey(it) }.fold(0) { acc, key -> acc or modifiers[key]!! }
+             return sends
+         }
+diff --git a/app/src/main/java/com/osfans/trime/util/Permissions.kt b/app/src/main/java/com/osfans/trime/util/Permissions.kt
+--- a/app/src/main/java/com/osfans/trime/util/Permissions.kt
++++ b/app/src/main/java/com/osfans/trime/util/Permissions.kt
+@@ -1,50 +1,15 @@
+ /*
+  * SPDX-FileCopyrightText: 2015 - 2024 Rime community
+  * SPDX-License-Identifier: GPL-3.0-or-later
+  */
+ 
+ package com.osfans.trime.util
+ 
+ import android.content.Context
+-import android.os.Environment
+-import com.hjq.permissions.OnPermissionCallback
+-import com.hjq.permissions.Permission
+-import com.hjq.permissions.XXPermissions
+-import com.osfans.trime.R
+ 
+-@Suppress("NOTHING_TO_INLINE")
+-inline fun Context.isStorageAvailable(): Boolean = XXPermissions.isGranted(this, Permission.MANAGE_EXTERNAL_STORAGE) &&
+-    Environment.getExternalStorageDirectory().absolutePath.isNotEmpty()
++// Echo trial uses only its package's private profile and app-specific shared data.
++fun Context.isStorageAvailable(): Boolean = filesDir.canWrite() && getExternalFilesDir(null)?.canWrite() == true
+ 
+ fun Context.requestExternalStoragePermission() {
+-    XXPermissions
+-        .with(this)
+-        .permission(Permission.MANAGE_EXTERNAL_STORAGE)
+-        .request(
+-            object : OnPermissionCallback {
+-                override fun onGranted(
+-                    permissions: List<String>,
+-                    all: Boolean,
+-                ) {
+-                    if (all) {
+-                        toast(R.string.external_storage_permission_granted)
+-                    }
+-                }
+-
+-                override fun onDenied(
+-                    permissions: List<String>,
+-                    never: Boolean,
+-                ) {
+-                    if (never) {
+-                        toast(R.string.external_storage_permission_denied)
+-                        XXPermissions.startPermissionActivity(
+-                            this@requestExternalStoragePermission,
+-                            permissions,
+-                        )
+-                    } else {
+-                        toast(R.string.external_storage_permission_denied)
+-                    }
+-                }
+-            },
+-        )
++    getExternalFilesDir(null)?.mkdirs()
+ }

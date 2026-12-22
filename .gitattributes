@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Preserve unified diff context, including the required leading space on empty lines.
+*.patch text eol=lf -whitespace

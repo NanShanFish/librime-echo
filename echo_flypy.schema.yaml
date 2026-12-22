@@ -1,0 +1,67 @@
+# Requires librime-echo and one matching Echo R2 INT8 bundle.
+schema:
+  schema_id: echo_flypy
+  name: Echo·小鹤整句
+  version: "0.6"
+  description: "双拼连打，空格上屏首选，普通输入按回车上屏字母。/ 加虎码纠错，有改句时再按 / 锁定首选并继续改。点选或数字锁字，Esc 取消当前纠错。"
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ 中, 西 ]
+  - name: emoji
+    reset: 1
+    states: [ 纯文字, 表情 ]
+
+engine:
+  processors:
+    - ascii_composer
+    - echo_processor@echo
+    - selector
+    - punctuator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - echo_translator@echo
+    - punct_translator
+  filters:
+    - echo_punctuation
+
+# Don't inherit commit_text/commit_code on a language switch during a repair.
+ascii_composer:
+  switch_key:
+    Shift_L: clear
+    Shift_R: clear
+    Caps_Lock: clear
+
+speller:
+  alphabet: 'abcdefghijklmnopqrstuvwxyz\'
+  delimiter: "/"
+
+echo:
+  directory: echo
+  max_length: 48
+  max_candidates: 12
+  threads: 3
+  correction: true
+  initial_candidates: true  # Last double-pinyin pair may be missing its second key.
+  # Optional, read-only files under the user's echo_extra/ directory.
+  emoji: true
+  shortcuts: true
+  # Opt in separately. Whole codes only (1..8 Chinese characters).
+  enable_user_dict: false
+  user_dict: echo
+  learn_correction: true
+  learn_selection: true
+  learn_auto_commit: false
+
+menu:
+  page_size: 5
+
+# Inherit lists (e.g. BiBi's /) as-is. A commit map cannot merge into a list.
+punctuator:
+  import_preset: default
